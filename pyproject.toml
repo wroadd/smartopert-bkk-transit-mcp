@@ -1,0 +1,33 @@
+[project]
+name = "hu-transit-mcp"
+version = "0.1.0"
+description = "MCP server for Budapest and Hungarian public transport (BKK, MÁV, Volánbusz) via the official BKK FUTÁR API"
+readme = "README.md"
+authors = [
+    { name = "Sergej Kukshausen", email = "sagei.lol@gmail.com" }
+]
+requires-python = ">=3.12"
+license = "MIT"
+keywords = ["mcp", "budapest", "bkk", "mav", "public-transport", "hungary", "fastmcp"]
+dependencies = [
+    "fastmcp>=4.1.6",
+    "httpx>=0.28.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
+    "respx>=0.23.1",
+]
+
+[project.scripts]
+hu-transit-mcp = "hu_transit_mcp.server:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
