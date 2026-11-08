@@ -282,8 +282,8 @@ class FutarClient:
                          limit: int, include_arrivals: bool = False) -> tuple[dict, list[dict]]:
         params = dict(stopId=stop_id, minutesBefore=0, minutesAfter=minutes, limit=limit,
                       onlyDepartures=str(not include_arrivals).lower())
-        if start:
-            params["startTime"] = int(start.timestamp())
+        if start:  # FUTÁR silently ignores "startTime"; the board start is "time" in Unix seconds
+            params["time"] = int(start.timestamp())
         data = await self._get("arrivals-and-departures-for-stop.json", **params)
         stop = data.get("references", {}).get("stops", {}).get(stop_id, {})
         now = start or datetime.now(BUDAPEST)

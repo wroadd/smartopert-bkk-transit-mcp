@@ -129,3 +129,15 @@ async def test_errors_never_leak_the_key():
     with pytest.raises(BKKApiError) as exc:
         await client.search_stops("x")
     assert secret not in str(exc.value) and "ConnectTimeout" in str(exc.value)
+
+
+@respx.mock
+async def test_departures_sends_start_as_time_seconds():
+    route = respx.get(f"{BASE_URL}/arrivals-and-departures-for-stop.json").mock(
+        return_value=httpx.Response(200, json={"code": 200, "data": {"entry": {"stopTimes": []}}}))
+    client = FutarClient(api_key="k", http=httpx.AsyncClient(base_url=BASE_URL))
+    start = datetime(2026, 11, 9, 5, 0, tzinfo=BUDAPEST)
+    await client.departures("BKK_X", start, 60, 10)
+    params = route.calls.last.request.url.params
+    assert params["time"] == str(int(start.timestamp()))
+    assert "startTime" not in params
