@@ -141,3 +141,30 @@ async def test_departures_sends_start_as_time_seconds():
     params = route.calls.last.request.url.params
     assert params["time"] == str(int(start.timestamp()))
     assert "startTime" not in params
+
+
+def _row(trip, t, line="IC", station="X", predicted=None):
+    return {"trip": (trip, "20261109"), "time": t, "predicted": predicted, "line": line,
+            "headsign": "H", "station": station, "cancelled": False}
+
+
+def test_match_connections_direct_order_delay_and_detour():
+    from hu_transit_mcp.client import match_connections
+    base = int(datetime(2026, 11, 9, 8, 0, tzinfo=BUDAPEST).timestamp())
+    deps = [_row("fast", base + 3600, predicted=base + 3600 + 300, station="Miskolc-Tiszai"),
+            _row("loop", base, station="Miskolc-Tiszai"),
+            _row("other", base, station="Miskolc-Tiszai")]  # never reaches the destination
+    arrs = [_row("fast", base + 3600 + 132 * 60, station="Budapest-Keleti"),
+            _row("loop", base + 261 * 60, station="Budapest-Nyugati"),
+            _row("fast", base - 600, station="Budapest-Keleti")]  # earlier pass: wrong direction
+    loop, fast = match_connections(deps, arrs)
+    assert (fast["depart"], fast["arrive"], fast["minutes"], fast["delay_min"]) == ("09:00", "11:12", 132, 5)
+    assert fast["to_station"] == "Budapest-Keleti" and not fast["detour"]
+    assert loop["depart"] == "08:00" and loop["minutes"] == 261 and loop["detour"]
+
+
+def test_is_rail_stop():
+    from hu_transit_mcp.client import Stop, is_rail_stop
+    assert is_rail_stop(Stop("a", "Miskolc-Tiszai", None, None, True, None, ["IC", "IR", "Sz"]))
+    assert is_rail_stop(Stop("b", "Budapest-Déli", None, None, False, None, ["S10", "G44"]))
+    assert not is_rail_stop(Stop("c", "Budapesti út", None, None, True, None, ["92", "92A"]))

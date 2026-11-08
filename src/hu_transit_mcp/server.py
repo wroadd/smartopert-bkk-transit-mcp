@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -15,9 +16,9 @@ mcp = FastMCP(
     name="Hungarian Transit (BKK FUTÁR)",
     instructions=(
         "Live public transport data for Budapest and around from the official BKK FUTÁR API: "
-        "BKK metro, tram, bus, trolleybus and HÉV, MÁV trains (including long-distance and "
-        "international departures from Budapest stations) and Volánbusz. Stop search, live "
-        "departures with delays, trip planning and service alerts. Read-only. Times are "
+        "BKK metro, tram, bus, trolleybus and HÉV, MÁV trains nationwide (including long-distance and "
+        "international) and Volánbusz. Stop search, live "
+        "departures with delays, trip planning, day timetables between stations and service alerts. Read-only. Times are "
         "Budapest local time. Stop names are Hungarian (e.g. 'Deák Ferenc tér', "
         "'Keleti pályaudvar', 'Budapest-Nyugati')."
     ),
@@ -114,6 +115,44 @@ async def plan_trip(
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     return {"from": frm_name, "to": to_name, "options": options}
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def train_connections(
+    origin: Annotated[str, Field(description="Railway station or city, e.g. 'Miskolc', 'Debrecen', 'Budapest' (= Keleti, Nyugati, Déli, Kelenföld)")],
+    destination: Annotated[str, Field(description="Railway station or city")],
+    date: Annotated[str | None, Field(description="Day, ISO format '2026-11-09'. Default: today")] = None,
+    from_time: Annotated[str | None, Field(description="Only trains leaving at or after this time, 'HH:MM'")] = None,
+    include_detours: Annotated[bool, Field(description="Also list direct trains taking more than 1.5x the fastest (long way round)")] = False,
+) -> dict:
+    """All direct MÁV trains between two stations for a whole day, like a timetable. Use this for
+    'which trains go from A to B tomorrow'; use plan_trip for door-to-door routes with transfers."""
+    if from_time and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", from_time):
+        raise ToolError(f"from_time must look like '07:30', got '{from_time}'")
+    try:
+        day = datetime.fromisoformat(date).replace(tzinfo=BUDAPEST) if date else datetime.now(BUDAPEST)
+    except ValueError as exc:
+        raise ToolError(f"date must look like '2026-11-09', got '{date}'") from exc
+    client = _get_client()
+    try:
+        frm = await client.rail_stations(origin)
+        to = await client.rail_stations(destination)
+        rows = await client.train_connections(frm, to, day, from_time)
+    except BKKApiError as exc:
+        raise ToolError(str(exc)) from exc
+    detours = sum(1 for r in rows if r["detour"])
+    if not include_detours:
+        rows = [r for r in rows if not r["detour"]]
+    return {
+        "date": day.strftime("%Y-%m-%d"),
+        "from": [s.name for s in frm],
+        "to": [s.name for s in to],
+        "count": len(rows),
+        "fastest_min": min((r["minutes"] for r in rows), default=None),
+        "hidden_detours": 0 if include_detours else detours,
+        "note": "Direct trains only. For journeys with a change, use plan_trip.",
+        "connections": rows,
+    }
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})

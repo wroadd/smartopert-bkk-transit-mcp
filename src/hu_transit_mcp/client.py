@@ -243,6 +243,79 @@ def parse_alerts(data: dict, lang: str = "en", route: str | None = None,
     return out
 
 
+_RAIL_LINE = re.compile(r"^(IC|IR|Sz|EC|EN|Ex|rjx|RJX|RJ|NJ|IP|R|S\d*|G\d+|Z\d+)$")
+
+# A city name alone finds street names ("Budapesti út"), so map cities to their rail terminals.
+CITY_STATIONS = {
+    "budapest": ["Budapest-Keleti", "Budapest-Nyugati", "Budapest-Déli", "Kelenföld"],
+}
+
+
+def is_rail_stop(stop: Stop) -> bool:
+    return any(_RAIL_LINE.match(line) for line in stop.lines)
+
+
+def _board_rows(data: dict, want_departure: bool) -> list[dict]:
+    """Rail stop times of one board response, keyed by trip."""
+    refs = data.get("references", {})
+    trips, routes = refs.get("trips", {}), refs.get("routes", {})
+    stops = refs.get("stops", {})
+    rows = []
+    for st in data.get("entry", {}).get("stopTimes", []):
+        trip = trips.get(st.get("tripId"), {})
+        route = routes.get(trip.get("routeId"), {})
+        if route.get("type") != "RAIL":
+            continue
+        planned = st.get("departureTime") if want_departure else st.get("arrivalTime")
+        if planned is None:
+            continue
+        predicted = st.get("predictedDepartureTime") if want_departure else st.get("predictedArrivalTime")
+        rows.append({
+            "trip": (st.get("tripId"), st.get("serviceDate")),
+            "time": planned,
+            "predicted": predicted,
+            "line": route.get("shortName") or "",
+            "headsign": st.get("stopHeadsign") or trip.get("tripHeadsign"),
+            "station": stops.get(st.get("stopId"), {}).get("name"),
+            "cancelled": bool(st.get("canceled")),
+        })
+    return rows
+
+
+def match_connections(departures: list[dict], arrivals: list[dict]) -> list[dict]:
+    """Direct trains: trips seen at the origin board and later at the destination board."""
+    arr_by_trip: dict = {}
+    for a in arrivals:
+        arr_by_trip.setdefault(a["trip"], []).append(a)
+    seen, out = set(), []
+    for d in departures:
+        for a in arr_by_trip.get(d["trip"], []):
+            if a["time"] <= d["time"] or (d["trip"], d["time"]) in seen:
+                continue
+            seen.add((d["trip"], d["time"]))
+            delay = round((d["predicted"] - d["time"]) / 60) if d["predicted"] else None
+            out.append({
+                "depart": ts(d["time"]).strftime("%H:%M"),
+                "arrive": ts(a["time"]).strftime("%H:%M"),
+                "arrive_date": ts(a["time"]).strftime("%Y-%m-%d"),
+                "minutes": round((a["time"] - d["time"]) / 60),
+                "train": d["line"],
+                "headsign": d["headsign"],
+                "from_station": d["station"],
+                "to_station": a["station"],
+                "delay_min": delay,
+                "cancelled": d["cancelled"] or a["cancelled"],
+                "_t": d["time"],
+            })
+            break
+    out.sort(key=lambda c: c["_t"])
+    fastest = min((c["minutes"] for c in out), default=0)
+    for c in out:
+        del c["_t"]
+        c["detour"] = c["minutes"] > fastest * 1.5  # e.g. the long way round via Debrecen
+    return out
+
+
 class FutarClient:
     def __init__(self, api_key: str | None = None, http: httpx.AsyncClient | None = None) -> None:
         self._key = api_key or load_api_key()
@@ -296,6 +369,52 @@ class FutarClient:
         if when:
             params.update(date=when.strftime("%Y-%m-%d"), time=when.strftime("%H:%M"))
         return parse_plan(await self._get("plan-trip.json", **params), max_results)
+
+    async def rail_stations(self, query: str) -> list[Stop]:
+        """Rail stops for a station or city name (a city may map to several terminals)."""
+        names = CITY_STATIONS.get(query.strip().lower(), [query])
+        out: list[Stop] = []
+        for name in names:
+            found = [s for s in await self.search_stops(name, limit=8) if is_rail_stop(s)]
+            exact = [s for s in found if s.name.lower() == name.lower()]
+            if exact or found:
+                out.append((exact or found)[0])
+        if not out:
+            raise BKKApiError(f"No railway station found for '{query}'. Try e.g. 'Miskolc-Tiszai' or 'Budapest-Keleti'.")
+        return out
+
+    async def _board(self, stop: Stop, start: int, minutes: int, departures: bool) -> list[dict]:
+        data = await self._get(
+            "arrivals-and-departures-for-stop.json", stopId=stop.id, time=start, minutesBefore=0,
+            minutesAfter=minutes, limit=200,  # 200 is the API maximum; more is rejected
+            onlyDepartures=str(departures).lower(),
+        )
+        if data.get("limitExceeded") and minutes > 30:  # busy station: split the window
+            half = minutes // 2
+            return (await self._board(stop, start, half, departures)
+                    + await self._board(stop, start + half * 60, minutes - half, departures))
+        rows = _board_rows(data, departures)
+        for r in rows:
+            r["station"] = r["station"] or stop.name
+        return rows
+
+    async def train_connections(self, origin: list[Stop], destination: list[Stop], day: datetime,
+                                from_time: str | None = None) -> list[dict]:
+        start = day.replace(hour=0, minute=0, second=0, microsecond=0)
+        if from_time:
+            h, m = map(int, from_time.split(":"))
+            start = start.replace(hour=h, minute=m)
+        t0 = int(start.timestamp())
+        end_of_day = int(day.replace(hour=23, minute=59).timestamp())
+        dep_minutes = max(1, (end_of_day - t0) // 60 + 1)
+        deps, arrs = [], []
+        for s in origin:
+            for off in range(0, dep_minutes, 240):
+                deps += await self._board(s, t0 + off * 60, min(240, dep_minutes - off), True)
+        for s in destination:  # arrivals run up to 12h past midnight for long and night trains
+            for off in range(0, dep_minutes + 720, 240):
+                arrs += await self._board(s, t0 + off * 60, 240, False)
+        return match_connections(deps, arrs)
 
     async def alerts(self, lang: str, route: str | None, include_future: bool) -> list[dict]:
         data = await self._get("alert-search.json", query="")
