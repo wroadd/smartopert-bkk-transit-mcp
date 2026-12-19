@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from html import unescape
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -21,9 +22,18 @@ import httpx
 from .keys import MISSING_KEY_MESSAGE, redact_secret
 
 BASE_URL = "https://futar.bkk.hu/api/query/v1/ws/otp/api/where"
+ALLOWED_UPSTREAM_HOSTS = frozenset({"futar.bkk.hu"})
+ALLOWED_ENDPOINTS = frozenset({
+    "search.json",
+    "arrivals-and-departures-for-stop.json",
+    "plan-trip.json",
+    "alert-search.json",
+})
 BUDAPEST = ZoneInfo("Europe/Budapest")
 APP_VERSION = "smartopert-bkk-transit-mcp"
 DEFAULT_TIMEOUT = 15.0
+MAX_UPSTREAM_BYTES = 2_000_000
+MAX_UPSTREAM_CALLS = 48
 
 
 class BKKApiError(RuntimeError):
@@ -34,9 +44,36 @@ class BKKApiError(RuntimeError):
     """
 
 
+def _test_upstream(url: str) -> str | None:
+    """Allow a loopback mock only when tests opt in. User input never selects the host."""
+    if os.environ.get("ALLOW_TEST_UPSTREAM") != "1":
+        return None
+    parsed = urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+        return None
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    return url.rstrip("/")
+
+
 def get_base_url() -> str:
-    """Official FUTÁR URL, overridable only so tests can point at a mock."""
-    return os.environ.get("FUTAR_BASE_URL") or BASE_URL
+    """Official FUTÁR URL. The host cannot be changed by a caller."""
+    override = (os.environ.get("FUTAR_BASE_URL") or "").strip()
+    if override:
+        allowed = _test_upstream(override)
+        if allowed:
+            return allowed
+    return BASE_URL
+
+
+def upstream_host_allowed(url: str) -> bool:
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host in ALLOWED_UPSTREAM_HOSTS and parsed.scheme == "https":
+        return True
+    if os.environ.get("ALLOW_TEST_UPSTREAM") == "1" and parsed.scheme == "http" and host in {"127.0.0.1", "localhost"}:
+        return True
+    return False
 
 
 def ts(value: int | None, millis: bool = False) -> datetime | None:
@@ -66,7 +103,12 @@ _COORD = re.compile(r"^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$")
 
 def parse_coord(text: str) -> tuple[float, float] | None:
     m = _COORD.match(text)
-    return (float(m.group(1)), float(m.group(2))) if m else None
+    if not m:
+        return None
+    lat, lon = float(m.group(1)), float(m.group(2))
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+    return (lat, lon)
 
 
 @dataclass
@@ -318,15 +360,26 @@ class FutarClient:
             raise BKKApiError(MISSING_KEY_MESSAGE)
         self._key = key
         self._owns_http = http is None
+        self._calls = 0
+        chosen = base_url or get_base_url()
+        if not upstream_host_allowed(chosen):
+            raise BKKApiError("Upstream host is not allowed.")
         self._http = http or httpx.AsyncClient(
-            base_url=base_url or get_base_url(),
-            timeout=DEFAULT_TIMEOUT,
+            base_url=chosen,
+            timeout=httpx.Timeout(DEFAULT_TIMEOUT, connect=5.0),
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
         )
 
     def _safe(self, text: object) -> str:
         return redact_secret(str(text or ""), self._key)
 
     async def _get(self, endpoint: str, **params) -> dict:
+        if endpoint not in ALLOWED_ENDPOINTS:
+            raise BKKApiError("Upstream endpoint is not allowed.")
+        self._calls += 1
+        if self._calls > MAX_UPSTREAM_CALLS:
+            raise BKKApiError("Too many upstream requests for one call. Narrow the time window.")
         params.update(key=self._key, version=4, appVersion=APP_VERSION, includeReferences="true")
         try:
             resp = await self._http.get(f"/{endpoint}", params=params)
@@ -334,6 +387,12 @@ class FutarClient:
             raise BKKApiError("The BKK FUTÁR API timed out. Try again shortly.") from None
         except httpx.HTTPError as exc:  # message would include the URL with the key
             raise BKKApiError(f"Could not reach the BKK FUTÁR API ({type(exc).__name__}).") from None
+        if not upstream_host_allowed(str(resp.url)):
+            raise BKKApiError("Upstream host is not allowed.")
+        if len(resp.content) > MAX_UPSTREAM_BYTES:
+            raise BKKApiError("BKK API response was too large.")
+        if resp.status_code in (301, 302, 303, 307, 308):
+            raise BKKApiError("BKK API returned an unexpected redirect.")
         if resp.status_code in (401, 403):
             raise BKKApiError(
                 "BKK API refused the key (401/403). Check the X-BKK-API-Key header "

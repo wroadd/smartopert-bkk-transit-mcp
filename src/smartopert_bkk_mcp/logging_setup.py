@@ -27,7 +27,7 @@ class RedactKeysFilter(logging.Filter):
 
 
 def install_redacting_access_log() -> None:
-    for name in ("uvicorn.access", "uvicorn.error", "gunicorn.access"):
+    for name in ("uvicorn.access", "uvicorn.error", "gunicorn.access", "smartopert_bkk_mcp"):
         logger = logging.getLogger(name)
         if not any(isinstance(item, RedactKeysFilter) for item in logger.filters):
             logger.addFilter(RedactKeysFilter())

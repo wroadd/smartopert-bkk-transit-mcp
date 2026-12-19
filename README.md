@@ -6,6 +6,14 @@ Public remote MCP server for **Budapest and Hungarian public transport**: BKK me
 
 This is a Smartopert public endpoint. Every caller brings their **own** BKK API key. The server does not store, cache, log or persist keys, and it has **no** default key.
 
+## MCP endpoint
+
+Open the landing page of the running server. It derives the public address from the incoming request, including `X-Forwarded-Proto` and `X-Forwarded-Host` behind the hosting proxy, and shows the full MCP URL for that host.
+
+The Streamable HTTP endpoint is that address with `/mcp`. `/mcp/` is accepted as the same endpoint. Older SSE clients can use `/sse`.
+
+Copy the URL from the landing page into the client config. Do not invent a host.
+
 ## Tools
 
 | Tool | What it returns |
@@ -31,19 +39,19 @@ X-BKK-API-Key: YOUR_BKK_KEY
 
 `Authorization: Bearer YOUR_BKK_KEY` is also accepted.
 
-Fallback for clients that cannot set headers:
+A query parameter is a fallback only, for clients that cannot set headers:
 
 ```text
-https://YOUR-PUBLIC-HOST/mcp?bkk_api_key=YOUR_BKK_KEY
+<MCP URL from the landing page>?bkk_api_key=YOUR_BKK_KEY
 ```
 
-Prefer the header. Query strings are more likely to appear in client or proxy logs. This server redacts keys from its own logs and error messages.
+Prefer the header. Query strings are more likely to appear in client, proxy, or access logs. This server redacts keys from its own logs and error messages. It cannot redact logs kept by a proxy in front of it.
 
 If no key is sent, tool calls fail with a message that points to [opendata.bkk.hu](https://opendata.bkk.hu).
 
 ## Connect
 
-Replace `https://YOUR-PUBLIC-HOST` with the published address. The MCP endpoint is `/mcp` (Streamable HTTP). `/sse` is available for older SSE clients.
+Use the MCP URL printed on the landing page. It ends in `/mcp`.
 
 **Cursor** (`mcp.json`)
 
@@ -51,7 +59,7 @@ Replace `https://YOUR-PUBLIC-HOST` with the published address. The MCP endpoint 
 {
   "mcpServers": {
     "smartopert-bkk": {
-      "url": "https://YOUR-PUBLIC-HOST/mcp",
+      "url": "<MCP URL from the landing page>",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -66,7 +74,7 @@ Replace `https://YOUR-PUBLIC-HOST` with the published address. The MCP endpoint 
 {
   "mcpServers": {
     "smartopert-bkk": {
-      "url": "https://YOUR-PUBLIC-HOST/mcp",
+      "url": "<MCP URL from the landing page>",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -75,7 +83,7 @@ Replace `https://YOUR-PUBLIC-HOST` with the published address. The MCP endpoint 
 }
 ```
 
-If your Claude Desktop build only supports local servers, use a remote bridge:
+If your Claude Desktop build only supports local servers, use a remote bridge and pass the same landing-page URL:
 
 ```json
 {
@@ -85,7 +93,7 @@ If your Claude Desktop build only supports local servers, use a remote bridge:
       "args": [
         "-y",
         "mcp-remote",
-        "https://YOUR-PUBLIC-HOST/mcp",
+        "<MCP URL from the landing page>",
         "--header",
         "X-BKK-API-Key: YOUR_BKK_KEY"
       ]
@@ -101,7 +109,7 @@ If your Claude Desktop build only supports local servers, use a remote bridge:
   "mcpServers": {
     "smartopert-bkk": {
       "type": "http",
-      "url": "https://YOUR-PUBLIC-HOST/mcp",
+      "url": "<MCP URL from the landing page>",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -120,9 +128,12 @@ If your Claude Desktop build only supports local servers, use a remote bridge:
 
 ## Abuse protection
 
-- Per-IP rate limit on MCP endpoints (60 requests / minute).
-- Request timeout (50 seconds).
+- Per-IP rate limit on MCP endpoints (60 requests / minute). Forwarded client IPs are trusted only from the local proxy.
+- Concurrent MCP requests are capped globally and per IP.
+- Request timeout (50 seconds; SSE GET 120 seconds).
+- Request bodies are limited to 64 KiB.
 - Upstream BKK errors are mapped to short messages (timeout, 401/403, 429, 5xx).
+- The upstream host is fixed to the official BKK FUTÁR API.
 
 ## Run locally
 
@@ -131,7 +142,7 @@ uv sync
 uv run smartopert-bkk-transit-mcp
 ```
 
-Then open `http://127.0.0.1:8000/` and point an MCP client at `http://127.0.0.1:8000/mcp` with your key.
+Open the landing page served by that process. For a local process the page does not print a loopback URL; point a local MCP client at the same host and port with `/mcp`.
 
 ```bash
 uv run pytest
@@ -153,6 +164,10 @@ Nyilvános MCP-szerver a **budapesti és magyarországi közösségi közlekedé
 
 Ez a Smartopert nyilvános végpontja. Minden hívó a **saját** BKK API-kulcsát küldi. A szerver a kulcsot nem tárolja, nem gyorsítótárazza, nem naplózza, és **nincs** saját alapértelmezett kulcsa.
 
+### MCP-végpont
+
+Nyisd meg a futó szerver nyitóoldalát. Az oldal a bejövő kérésből állítja elő a nyilvános címet, a proxy `X-Forwarded-Proto` és `X-Forwarded-Host` fejlécét is figyelembe véve, és kiírja a teljes MCP URL-t. A Streamable HTTP végpont ennek a címnek a `/mcp` útvonala. A `/mcp/` ugyanaz a végpont.
+
 ### Eszközök
 
 | Eszköz | Mit ad vissza |
@@ -168,11 +183,11 @@ Ez a Smartopert nyilvános végpontja. Minden hívó a **saját** BKK API-kulcs�
 1. Igényelj ingyenes kulcsot: [https://opendata.bkk.hu](https://opendata.bkk.hu).
 2. A kulcsot minden MCP-kéréshez küldd el. A nyilvános URL önmagában nem elég.
 
-Elsődleges mód: `X-BKK-API-Key` fejléc. Ha a kliens nem tud fejlécet küldeni: `?bkk_api_key=A_KULCS`. A fejléc a biztonságosabb.
+Elsődleges mód: `X-BKK-API-Key` fejléc. A `?bkk_api_key=` csak tartalék, mert a lekérdezési sztring gyakran bekerül a proxy naplóiba.
 
 ### Kapcsolódás
 
-A fenti Cursor / Claude Desktop / általános MCP JSON példákban a `https://YOUR-PUBLIC-HOST/mcp` címet a közzétett címre kell cserélni, a kulcs helyére pedig a saját BKK-kulcs kerül.
+A Cursor / Claude Desktop / általános MCP JSON példákban a nyitóoldalon kiírt MCP URL-t használd, a kulcs helyére pedig a saját BKK-kulcs kerül.
 
 ### Adatvédelem
 

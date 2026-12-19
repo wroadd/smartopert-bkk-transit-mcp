@@ -14,3 +14,5 @@ jobs:
         run: uv sync --frozen
       - name: Test
         run: uv run pytest -q
+      - name: Dependency audit
+        run: uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/requirements-audit.txt && uvx pip-audit --disable-pip --no-deps -r /tmp/requirements-audit.txt

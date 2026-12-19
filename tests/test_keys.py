@@ -22,6 +22,8 @@ def test_query_param_fallback():
 def test_missing_key():
     assert extract_api_key({}, "") is None
     assert extract_api_key({"X-BKK-API-Key": "  "}, "") is None
+    assert extract_api_key({"X-BKK-API-Key": "x" * 200}, "") is None
+    assert extract_api_key({"X-BKK-API-Key": "bad key"}, "") is None
 
 
 def test_redaction_hides_keys():

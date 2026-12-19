@@ -12,13 +12,15 @@ from urllib.parse import parse_qsl, urlencode
 MISSING_KEY_MESSAGE = (
     "Missing BKK FUTÁR API key. Request a free key at https://opendata.bkk.hu "
     "and send it with every MCP request as the HTTP header X-BKK-API-Key. "
-    "If your MCP client cannot set headers, append ?bkk_api_key=YOUR_KEY to the MCP URL. "
-    "This server does not store keys and has no default key of its own."
+    "Prefer the header. A query parameter (?bkk_api_key=) is accepted only when a "
+    "client cannot set headers, and query strings are often written to proxy and "
+    "access logs. This server does not store keys and has no default key of its own."
 )
 
 HEADER_NAME = "x-bkk-api-key"
 QUERY_NAMES = ("bkk_api_key", "api_key")
 REDACTED = "[redacted]"
+MAX_KEY_LENGTH = 128
 
 _api_key: ContextVar[str | None] = ContextVar("bkk_api_key", default=None)
 
@@ -36,23 +38,33 @@ def current_api_key() -> str | None:
     return key or None
 
 
+def normalize_api_key(value: str | None) -> str | None:
+    """Accept a short printable key. Reject oversized or control-character values."""
+    key = (value or "").strip()
+    if not key or len(key) > MAX_KEY_LENGTH:
+        return None
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in key):
+        return None
+    return key
+
+
 def extract_api_key(headers: dict[str, str] | None, query_string: str | bytes | None) -> str | None:
     """Read a caller-supplied key from headers first, then the query string."""
     headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
-    header_key = (headers.get(HEADER_NAME) or "").strip()
+    header_key = normalize_api_key(headers.get(HEADER_NAME))
     if header_key:
         return header_key
 
     auth = (headers.get("authorization") or "").strip()
     if auth.lower().startswith("bearer "):
-        bearer = auth[7:].strip()
+        bearer = normalize_api_key(auth[7:])
         if bearer:
             return bearer
 
     raw_query = query_string.decode("latin-1") if isinstance(query_string, bytes) else (query_string or "")
     params = dict(parse_qsl(raw_query, keep_blank_values=False))
     for name in QUERY_NAMES:
-        value = (params.get(name) or "").strip()
+        value = normalize_api_key(params.get(name))
         if value:
             return value
     return None
