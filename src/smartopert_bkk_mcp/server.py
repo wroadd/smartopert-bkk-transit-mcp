@@ -201,11 +201,25 @@ async def train_connections(
             frm = await client.rail_stations(origin)
             to = await client.rail_stations(destination)
             rows = await client.train_connections(frm, to, day, from_time)
+            partial_limit = client.partial_limit
+            next_from_time = client.next_from_time
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     detours = sum(1 for r in rows if r["detour"])
     if not include_detours:
         rows = [r for r in rows if not r["detour"]]
+    note = "Direct trains only. For journeys with a change, use plan_trip."
+    if partial_limit:
+        continue_hint = (
+            f" Continue with from_time {next_from_time}."
+            if next_from_time else
+            " Narrow the query with from_time or a single station instead of a city."
+        )
+        note = (
+            f"Partial result: the {partial_limit} stopped this query before every board was read. "
+            "The connections below are only the trains found in the boards that finished."
+            + continue_hint
+        )
     return {
         "date": day.strftime("%Y-%m-%d"),
         "from": [s.name for s in frm],
@@ -213,7 +227,10 @@ async def train_connections(
         "count": len(rows),
         "fastest_min": min((r["minutes"] for r in rows), default=None),
         "hidden_detours": 0 if include_detours else detours,
-        "note": "Direct trains only. For journeys with a change, use plan_trip.",
+        "partial": bool(partial_limit),
+        "limit": partial_limit,
+        "next_from_time": next_from_time,
+        "note": note,
         "connections": rows,
     }
 

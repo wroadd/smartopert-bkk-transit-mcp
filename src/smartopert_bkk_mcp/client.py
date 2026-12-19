@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import unescape
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -34,6 +35,8 @@ APP_VERSION = "smartopert-bkk-transit-mcp"
 DEFAULT_TIMEOUT = 15.0
 MAX_UPSTREAM_BYTES = 2_000_000
 MAX_UPSTREAM_CALLS = 48
+# Stop a long board scan before the 50 second request timeout.
+TRAIN_TIME_BUDGET_SECONDS = 35.0
 
 
 class BKKApiError(RuntimeError):
@@ -42,6 +45,14 @@ class BKKApiError(RuntimeError):
     Messages never contain the request URL or response body: the API echoes
     the key back in both.
     """
+
+
+class QueryLimitError(BKKApiError):
+    """A named limit stopped the query. The message says which limit hit."""
+
+    def __init__(self, limit: str, message: str) -> None:
+        self.limit = limit
+        super().__init__(message)
 
 
 def _test_upstream(url: str) -> str | None:
@@ -361,6 +372,9 @@ class FutarClient:
         self._key = key
         self._owns_http = http is None
         self._calls = 0
+        self._deadline: float | None = None
+        self.partial_limit: str | None = None
+        self.next_from_time: str | None = None
         chosen = base_url or get_base_url()
         if not upstream_host_allowed(chosen):
             raise BKKApiError("Upstream host is not allowed.")
@@ -377,14 +391,25 @@ class FutarClient:
     async def _get(self, endpoint: str, **params) -> dict:
         if endpoint not in ALLOWED_ENDPOINTS:
             raise BKKApiError("Upstream endpoint is not allowed.")
+        if self._deadline is not None and time.monotonic() >= self._deadline:
+            raise QueryLimitError(
+                "time budget",
+                f"Time budget reached ({int(TRAIN_TIME_BUDGET_SECONDS)} seconds) before the 50 second request timeout.",
+            )
+        if self._calls >= MAX_UPSTREAM_CALLS:
+            raise QueryLimitError(
+                "upstream call limit",
+                f"Upstream call limit reached ({MAX_UPSTREAM_CALLS} BKK requests for one tool call).",
+            )
         self._calls += 1
-        if self._calls > MAX_UPSTREAM_CALLS:
-            raise BKKApiError("Too many upstream requests for one call. Narrow the time window.")
         params.update(key=self._key, version=4, appVersion=APP_VERSION, includeReferences="true")
         try:
             resp = await self._http.get(f"/{endpoint}", params=params)
         except httpx.TimeoutException:
-            raise BKKApiError("The BKK FUTÁR API timed out. Try again shortly.") from None
+            raise QueryLimitError(
+                "BKK timeout",
+                "The BKK FUTÁR API timed out (15 second upstream limit). Try again shortly.",
+            ) from None
         except httpx.HTTPError as exc:  # message would include the URL with the key
             raise BKKApiError(f"Could not reach the BKK FUTÁR API ({type(exc).__name__}).") from None
         if not upstream_host_allowed(str(resp.url)):
@@ -399,9 +424,12 @@ class FutarClient:
                 "and that the key from https://opendata.bkk.hu is active."
             )
         if resp.status_code == 429:
-            raise BKKApiError("BKK API rate limit reached. Try again shortly.")
+            raise QueryLimitError("BKK rate limit", "BKK rate limit hit (HTTP 429). Try again shortly.")
         if resp.status_code >= 500:
-            raise BKKApiError(f"BKK API is unavailable (HTTP {resp.status_code}). Try again shortly.")
+            raise QueryLimitError(
+                "BKK unavailable",
+                f"BKK API is unavailable (HTTP {resp.status_code}). Try again shortly.",
+            )
         try:
             body = resp.json()
         except ValueError:
@@ -470,8 +498,16 @@ class FutarClient:
         )
         if data.get("limitExceeded") and minutes > 30:  # busy station: split the window
             half = minutes // 2
-            return (await self._board(stop, start, half, departures)
-                    + await self._board(stop, start + half * 60, minutes - half, departures))
+            rows: list[dict] = []
+            try:
+                rows += await self._board(stop, start, half, departures)
+                rows += await self._board(stop, start + half * 60, minutes - half, departures)
+            except QueryLimitError as exc:
+                self.partial_limit = exc.limit
+                if rows:
+                    return rows
+                raise
+            return rows
         rows = _board_rows(data, departures)
         for r in rows:
             r["station"] = r["station"] or stop.name
@@ -487,12 +523,47 @@ class FutarClient:
         end_of_day = int(day.replace(hour=23, minute=59).timestamp())
         dep_minutes = max(1, (end_of_day - t0) // 60 + 1)
         deps, arrs = [], []
-        for s in origin:
+        self.partial_limit = None
+        self.next_from_time = None
+        self._deadline = time.monotonic() + TRAIN_TIME_BUDGET_SECONDS
+        arr_minutes = dep_minutes + 720  # arrivals run up to 12h past midnight for long and night trains
+        fetched_arr = {stop.id: 0 for stop in destination}
+        covered = 0
+        current_off = 0
+        read_any_board = False
+
+        async def fetch_arrivals_until(until_min: int) -> None:
+            nonlocal read_any_board
+            last_start = ((arr_minutes - 1) // 240) * 240
+            full_end = last_start + 240
+            if until_min >= arr_minutes:
+                target = full_end
+            else:
+                target = min(full_end, ((max(until_min, 1) + 239) // 240) * 240)
+            for stop in destination:
+                off = fetched_arr[stop.id]
+                while off < target:
+                    arrs.extend(await self._board(stop, t0 + off * 60, 240, False))
+                    read_any_board = True
+                    off += 240
+                    fetched_arr[stop.id] = off
+
+        try:
+            # Walk the day in slices so a stop still leaves matched trains, not only departures.
             for off in range(0, dep_minutes, 240):
-                deps += await self._board(s, t0 + off * 60, min(240, dep_minutes - off), True)
-        for s in destination:  # arrivals run up to 12h past midnight for long and night trains
-            for off in range(0, dep_minutes + 720, 240):
-                arrs += await self._board(s, t0 + off * 60, 240, False)
+                current_off = off
+                window = min(240, dep_minutes - off)
+                for stop in origin:
+                    deps += await self._board(stop, t0 + off * 60, window, True)
+                    read_any_board = True
+                    await fetch_arrivals_until(off + window + 720)
+                covered = off + window
+        except QueryLimitError as exc:
+            self.partial_limit = exc.limit
+            if not read_any_board:
+                raise
+            if covered < dep_minutes:
+                self.next_from_time = (start + timedelta(minutes=current_off)).strftime("%H:%M")
         return match_connections(deps, arrs)
 
     async def alerts(self, lang: str, route: str | None, include_future: bool) -> list[dict]:

@@ -129,7 +129,8 @@ async def test_errors_never_leak_the_key():
     with pytest.raises(BKKApiError) as exc:
         await client.search_stops("x")
     assert secret not in str(exc.value)
-    assert "timed out" in str(exc.value).lower() or "ConnectTimeout" in str(exc.value)
+    assert "timed out" in str(exc.value).lower()
+    assert "15 second" in str(exc.value)
 
 
 @respx.mock

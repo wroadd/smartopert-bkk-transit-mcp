@@ -81,13 +81,16 @@ class ConcurrencyGate:
         self._counts: dict[str, int] = defaultdict(int)
         self._lock = asyncio.Lock()
 
-    async def acquire(self, identity: str) -> bool:
+    async def acquire(self, identity: str) -> str | None:
+        """Return None when the request may proceed, otherwise the limit that blocked it."""
         async with self._lock:
-            if self._global >= self.global_limit or self._counts[identity] >= self.per_ip:
-                return False
+            if self._global >= self.global_limit:
+                return "global concurrency"
+            if self._counts[identity] >= self.per_ip:
+                return "per-IP concurrency"
             self._global += 1
             self._counts[identity] += 1
-            return True
+            return None
 
     async def release(self, identity: str) -> None:
         async with self._lock:
@@ -252,15 +255,26 @@ class GuardMiddleware:
                 return
             identity = client_ip(scope)
             if not self.limiter.allow(identity):
+                window = "minute" if self.limiter.window == 60 else f"{int(self.limiter.window)} seconds"
                 response = JSONResponse(
-                    {"error": "Rate limit exceeded. Try again in a minute."},
+                    {"error": f"Rate limit exceeded: {self.limiter.limit} requests per {window} per IP. Try again in a minute."},
                     status_code=429,
                     headers={"Retry-After": "60"},
                 )
                 await response(scope, receive, send)
                 return
-            if not await self.gate.acquire(identity):
-                await self._reject(scope, send, 503, "Too many concurrent requests. Try again shortly.")
+            blocked = await self.gate.acquire(identity)
+            if blocked == "global concurrency":
+                await self._reject(
+                    scope, send, 503,
+                    f"Concurrency limit exceeded: {self.gate.global_limit} requests at once on this server. Try again shortly.",
+                )
+                return
+            if blocked:
+                await self._reject(
+                    scope, send, 503,
+                    f"Concurrency limit exceeded: {self.gate.per_ip} requests at once per IP. Try again shortly.",
+                )
                 return
             try:
                 limited_receive = self._limit_body(receive)
@@ -268,7 +282,10 @@ class GuardMiddleware:
                 try:
                     await asyncio.wait_for(self.app(scope, limited_receive, send), timeout=timeout)
                 except TimeoutError:
-                    await self._reject(scope, send, 504, "Request timed out. Try a smaller time window.")
+                    await self._reject(
+                        scope, send, 504,
+                        f"Request timeout: this request hit the {int(timeout)} second limit. Try a smaller time window.",
+                    )
                 except _BodyTooLarge:
                     await self._reject(scope, send, 413, "Request body is too large.")
             finally:

@@ -154,6 +154,7 @@ Tests mock the BKK API. CI does not need a real key.
 
 - Live predictions exist for buses, trams and trolleybuses. Metro and MÁV trains mostly show the timetable (`realtime: false`).
 - `train_connections` lists direct trains only. For journeys with a change, use `plan_trip`.
+- A whole-day `train_connections` query can stop at the upstream call limit or the time budget and then returns the trains found so far, with `partial: true`, the limit name, and `next_from_time` for the next slice.
 - No ticket prices or sales. The API has none.
 
 ---
@@ -175,7 +176,7 @@ Nyilvános MCP URL: `https://bkk-futar.apps.grok.bot/mcp`. A `PUBLIC_BASE_URL` b
 | `find_stop` | Megállók és állomások név szerint, járatokkal és koordinátákkal. Az állomások elöl |
 | `departures` | Indulási tábla: menetrend szerinti és valós idejű indulás, késés, kimaradás, üzemeltető |
 | `plan_trip` | Útvonaltervezés két megállónév vagy `lat,lon` pont között |
-| `train_connections` | Két állomás közötti összes közvetlen MÁV-vonat egy teljes napra |
+| `train_connections` | Két állomás közötti összes közvetlen MÁV-vonat egy teljes napra. Ha a lekérés eléri a hívási vagy időkorlátot, a már megtalált vonatokat adja vissza `partial: true` jelzéssel és a folytatáshoz szükséges `next_from_time` értékkel |
 | `service_alerts` | Aktuális forgalmi változások és zavarok (BKK és MÁV) |
 
 ### BKK-kulcs

@@ -146,3 +146,4 @@ def test_rate_limit(client):
     assert first.status_code != 429
     assert second.status_code != 429
     assert third.status_code == 429
+    assert "Rate limit exceeded: 2 requests per minute per IP" in third.text
