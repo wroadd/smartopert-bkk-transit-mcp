@@ -8,11 +8,11 @@ This is a Smartopert public endpoint. Every caller brings their **own** BKK API 
 
 ## MCP endpoint
 
-Open the landing page of the running server. It derives the public address from the incoming request, including `X-Forwarded-Proto` and `X-Forwarded-Host` behind the hosting proxy, and shows the full MCP URL for that host.
+Public MCP URL: `https://bkk-futar.apps.grok.bot/mcp`
 
-The Streamable HTTP endpoint is that address with `/mcp`. `/mcp/` is accepted as the same endpoint. Older SSE clients can use `/sse`.
+SSE URL: `https://bkk-futar.apps.grok.bot/sse`
 
-Copy the URL from the landing page into the client config. Do not invent a host.
+`PUBLIC_BASE_URL` sets the address shown on the landing page and in these docs. This deployment uses `https://bkk-futar.apps.grok.bot`. `/mcp/` is the same Streamable HTTP endpoint as `/mcp`.
 
 ## Tools
 
@@ -42,7 +42,7 @@ X-BKK-API-Key: YOUR_BKK_KEY
 A query parameter is a fallback only, for clients that cannot set headers:
 
 ```text
-<MCP URL from the landing page>?bkk_api_key=YOUR_BKK_KEY
+https://bkk-futar.apps.grok.bot/mcp?bkk_api_key=YOUR_BKK_KEY
 ```
 
 Prefer the header. Query strings are more likely to appear in client, proxy, or access logs. This server redacts keys from its own logs and error messages. It cannot redact logs kept by a proxy in front of it.
@@ -51,7 +51,7 @@ If no key is sent, tool calls fail with a message that points to [opendata.bkk.h
 
 ## Connect
 
-Use the MCP URL printed on the landing page. It ends in `/mcp`.
+Use `https://bkk-futar.apps.grok.bot/mcp`.
 
 **Cursor** (`mcp.json`)
 
@@ -59,7 +59,7 @@ Use the MCP URL printed on the landing page. It ends in `/mcp`.
 {
   "mcpServers": {
     "smartopert-bkk": {
-      "url": "<MCP URL from the landing page>",
+      "url": "https://bkk-futar.apps.grok.bot/mcp",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -74,7 +74,7 @@ Use the MCP URL printed on the landing page. It ends in `/mcp`.
 {
   "mcpServers": {
     "smartopert-bkk": {
-      "url": "<MCP URL from the landing page>",
+      "url": "https://bkk-futar.apps.grok.bot/mcp",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -93,7 +93,7 @@ If your Claude Desktop build only supports local servers, use a remote bridge an
       "args": [
         "-y",
         "mcp-remote",
-        "<MCP URL from the landing page>",
+        "https://bkk-futar.apps.grok.bot/mcp",
         "--header",
         "X-BKK-API-Key: YOUR_BKK_KEY"
       ]
@@ -109,7 +109,7 @@ If your Claude Desktop build only supports local servers, use a remote bridge an
   "mcpServers": {
     "smartopert-bkk": {
       "type": "http",
-      "url": "<MCP URL from the landing page>",
+      "url": "https://bkk-futar.apps.grok.bot/mcp",
       "headers": {
         "X-BKK-API-Key": "YOUR_BKK_KEY"
       }
@@ -142,7 +142,7 @@ uv sync
 uv run smartopert-bkk-transit-mcp
 ```
 
-Open the landing page served by that process. For a local process the page does not print a loopback URL; point a local MCP client at the same host and port with `/mcp`.
+Set `PUBLIC_BASE_URL` if a local run should show a different public address. Otherwise the landing page shows `https://bkk-futar.apps.grok.bot/mcp`.
 
 ```bash
 uv run pytest
@@ -166,7 +166,7 @@ Ez a Smartopert nyilvános végpontja. Minden hívó a **saját** BKK API-kulcs�
 
 ### MCP-végpont
 
-Nyisd meg a futó szerver nyitóoldalát. Az oldal a bejövő kérésből állítja elő a nyilvános címet, a proxy `X-Forwarded-Proto` és `X-Forwarded-Host` fejlécét is figyelembe véve, és kiírja a teljes MCP URL-t. A Streamable HTTP végpont ennek a címnek a `/mcp` útvonala. A `/mcp/` ugyanaz a végpont.
+Nyilvános MCP URL: `https://bkk-futar.apps.grok.bot/mcp`. A `PUBLIC_BASE_URL` beállítás adja meg a nyitóoldalon és ebben a leírásban megjelenő címet. A `/mcp/` ugyanaz a végpont, mint a `/mcp`.
 
 ### Eszközök
 
@@ -187,7 +187,7 @@ Elsődleges mód: `X-BKK-API-Key` fejléc. A `?bkk_api_key=` csak tartalék, mer
 
 ### Kapcsolódás
 
-A Cursor / Claude Desktop / általános MCP JSON példákban a nyitóoldalon kiírt MCP URL-t használd, a kulcs helyére pedig a saját BKK-kulcs kerül.
+A Cursor / Claude Desktop / általános MCP JSON példákban a `https://bkk-futar.apps.grok.bot/mcp` címet használd, a kulcs helyére pedig a saját BKK-kulcs kerül.
 
 ### Adatvédelem
 

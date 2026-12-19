@@ -27,6 +27,11 @@ _HOST = re.compile(
 
 _FORWARDED_PAIR = re.compile(r"(?i)(proto|host)=(?:\"([^\"]+)\"|([^;,\s]+))")
 
+# This deployment's public address. The hosting proxy forwards its own
+# internal host, so the landing page must not derive the URL from the request
+# when this value, or PUBLIC_BASE_URL, is set.
+DEPLOYED_PUBLIC_BASE_URL = "https://bkk-futar.apps.grok.bot"
+
 
 def peer_host(scope: Scope) -> str | None:
     client = scope.get("client")
@@ -40,9 +45,6 @@ def is_trusted_proxy(peer: str | None) -> bool:
     if not peer:
         return False
     if peer in {"testclient", "localhost"}:
-        return True
-    flag = os.environ.get("TRUST_PROXY", "").strip().lower()
-    if flag in {"1", "true", "yes"}:
         return True
     try:
         ip = ipaddress.ip_address(peer)
@@ -103,6 +105,28 @@ def _clean_proto(value: str) -> str | None:
     return None
 
 
+def _normalize_base_url(value: str) -> str | None:
+    parsed = urlsplit(value.strip().rstrip("/"))
+    if parsed.scheme in {"http", "https"} and parsed.netloc and valid_host(parsed.netloc):
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return None
+        if parsed.path not in {"", "/"}:
+            return None
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return None
+
+
+def configured_public_origin() -> str | None:
+    """PUBLIC_BASE_URL when set, otherwise this deployment's public address.
+
+    When either value is present, callers must show only that origin.
+    """
+    configured = os.environ.get("PUBLIC_BASE_URL", "").strip()
+    if configured:
+        return _normalize_base_url(configured)
+    return _normalize_base_url(DEPLOYED_PUBLIC_BASE_URL)
+
+
 def public_origin(
     *,
     peer: str | None,
@@ -113,11 +137,11 @@ def public_origin(
     forwarded: str = "",
 ) -> str:
     """Return scheme://host for the address a visitor used."""
-    configured = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    configured = configured_public_origin()
     if configured:
-        parsed = urlsplit(configured)
-        if parsed.scheme in {"http", "https"} and parsed.netloc and valid_host(parsed.netloc):
-            return f"{parsed.scheme}://{parsed.netloc}"
+        return configured
+    if os.environ.get("PUBLIC_BASE_URL", "").strip():
+        return "https://invalid.invalid"
 
     trust = is_trusted_proxy(peer)
     host = ""
@@ -201,6 +225,11 @@ def allowed_origin_hosts(scope: Scope) -> set[str]:
     if parsed.netloc:
         hosts.add(parsed.netloc.lower())
         hosts.add(hostname_of(parsed.netloc).lower())
+    configured = configured_public_origin()
+    if configured:
+        configured_host = urlsplit(configured).netloc
+        hosts.add(configured_host.lower())
+        hosts.add(hostname_of(configured_host).lower())
     host = (headers.get("host") or "").strip()
     if valid_host(host):
         hosts.add(host.lower())

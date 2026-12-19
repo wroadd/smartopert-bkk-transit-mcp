@@ -6,7 +6,7 @@ from starlette.testclient import TestClient
 from smartopert_bkk_mcp.app import app
 from smartopert_bkk_mcp.client import BASE_URL, BKKApiError, FutarClient, get_base_url
 from smartopert_bkk_mcp.guard import LIMITER, client_ip
-from smartopert_bkk_mcp.public_url import display_origin, public_origin
+from smartopert_bkk_mcp.public_url import display_origin, is_trusted_proxy, public_origin
 
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
@@ -35,18 +35,40 @@ def client():
         yield test_client
 
 
-def test_public_origin_uses_forwarded_headers_from_proxy():
+def test_public_origin_uses_forwarded_headers_from_proxy(monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://transit.example.test")
     origin = public_origin(
         peer="127.0.0.1",
         scheme="http",
         host_header="internal.provider.test",
-        forwarded_host="transit.example.test",
+        forwarded_host="bkk-futar-apps-grok.vercel.app",
         forwarded_proto="https",
     )
     assert origin == "https://transit.example.test"
 
 
-def test_untrusted_peer_cannot_spoof_forwarded_host():
+def test_deployed_public_base_url_hides_internal_host(monkeypatch):
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    origin = public_origin(
+        peer="127.0.0.1",
+        scheme="http",
+        host_header="internal.provider.test",
+        forwarded_host="bkk-futar-apps-grok.vercel.app",
+        forwarded_proto="https",
+    )
+    assert origin == "https://bkk-futar.apps.grok.bot"
+
+
+def test_trust_proxy_flag_does_not_trust_every_peer(monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    assert is_trusted_proxy("203.0.113.9") is False
+    assert is_trusted_proxy("8.8.8.8") is False
+    assert is_trusted_proxy("127.0.0.1") is True
+
+
+def test_untrusted_peer_cannot_spoof_forwarded_host(monkeypatch):
+    monkeypatch.setattr("smartopert_bkk_mcp.public_url.DEPLOYED_PUBLIC_BASE_URL", "")
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
     origin = public_origin(
         peer="203.0.113.9",
         scheme="http",
@@ -66,12 +88,13 @@ def test_loopback_origin_is_not_displayed():
 def test_landing_shows_forwarded_public_mcp_url(client):
     home = client.get("/", headers=PROXY_HEADERS)
     assert home.status_code == 200
-    assert "https://transit.example.test/mcp" in home.text
-    assert "https://transit.example.test/sse" in home.text
+    assert "https://bkk-futar.apps.grok.bot/mcp" in home.text
+    assert "https://bkk-futar.apps.grok.bot/sse" in home.text
     assert "127.0.0.1" not in home.text
     assert "localhost" not in home.text
     assert "YOUR-PUBLIC-HOST" not in home.text
     assert "internal.provider.test" not in home.text
+    assert "vercel.app" not in home.text
     assert home.headers["x-content-type-options"] == "nosniff"
     assert home.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in home.headers["content-security-policy"]
@@ -89,8 +112,8 @@ def test_landing_hides_loopback_host(client):
 def test_health_uses_public_forwarded_url(client):
     health = client.get("/health", headers=PROXY_HEADERS)
     assert health.status_code == 200
-    assert health.json()["mcp"] == "https://transit.example.test/mcp"
-    assert health.json()["sse"] == "https://transit.example.test/sse"
+    assert health.json()["mcp"] == "https://bkk-futar.apps.grok.bot/mcp"
+    assert health.json()["sse"] == "https://bkk-futar.apps.grok.bot/sse"
 
 
 def _initialize(client, url: str):
@@ -135,7 +158,7 @@ def test_matching_origin_is_allowed(client):
     response = client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-        headers={**MCP_HEADERS, **PROXY_HEADERS, "Origin": "https://transit.example.test"},
+        headers={**MCP_HEADERS, **PROXY_HEADERS, "Origin": "https://bkk-futar.apps.grok.bot"},
         follow_redirects=False,
     )
     assert response.status_code == 200, response.text
