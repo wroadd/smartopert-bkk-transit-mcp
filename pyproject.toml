@@ -36,7 +36,7 @@ asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]
 
 [tool.vercel]
-entrypoint = "smartopert_bkk_mcp.app:app"
+entrypoint = "main:app"
 
 [tool.uv.build-backend]
 module-name = "smartopert_bkk_mcp"
