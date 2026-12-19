@@ -3,14 +3,14 @@
 Docs and free key: https://opendata.bkk.hu
 Covers BKK (metro, tram, bus, trolleybus, HÉV), MÁV trains around Budapest
 (including long-distance and international departures) and Volánbusz.
+
+Based on kukshaus/hu-transit-mcp (MIT, Copyright (c) 2026 Sergej Kukshausen).
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from html import unescape
@@ -18,9 +18,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .keys import MISSING_KEY_MESSAGE, redact_secret
+
 BASE_URL = "https://futar.bkk.hu/api/query/v1/ws/otp/api/where"
 BUDAPEST = ZoneInfo("Europe/Budapest")
-APP_VERSION = "hu-transit-mcp"
+APP_VERSION = "smartopert-bkk-transit-mcp"
+DEFAULT_TIMEOUT = 15.0
 
 
 class BKKApiError(RuntimeError):
@@ -31,25 +34,9 @@ class BKKApiError(RuntimeError):
     """
 
 
-def _keychain(service: str) -> str | None:
-    if not shutil.which("security"):
-        return None
-    out = subprocess.run(
-        ["security", "find-generic-password", "-s", service, "-w"],
-        capture_output=True,
-        text=True,
-    )
-    return out.stdout.strip() or None
-
-
-def load_api_key() -> str:
-    """Env var BKK_API_KEY first, then the macOS Keychain entry 'bkk-api-key'."""
-    key = os.environ.get("BKK_API_KEY") or _keychain("bkk-api-key")
-    if not key:
-        raise BKKApiError(
-            "Missing API key. Set BKK_API_KEY (free at https://opendata.bkk.hu)."
-        )
-    return key
+def get_base_url() -> str:
+    """Official FUTÁR URL, overridable only so tests can point at a mock."""
+    return os.environ.get("FUTAR_BASE_URL") or BASE_URL
 
 
 def ts(value: int | None, millis: bool = False) -> datetime | None:
@@ -176,7 +163,10 @@ def parse_plan(data: dict, max_results: int = 3) -> list[dict]:
             start, end = ts(leg.get("startTime"), True), ts(leg.get("endTime"), True)
             frm, to = leg.get("from", {}), leg.get("to", {})
             if mode == "WALK":
-                minutes = round((leg.get("duration") or (end - start).total_seconds() * 1000) / 60000)
+                duration_ms = leg.get("duration")
+                if duration_ms is None and start and end:
+                    duration_ms = (end - start).total_seconds() * 1000
+                minutes = round((duration_ms or 0) / 60000)
                 if legs and legs[-1]["mode"] == "walk":  # merge consecutive walking legs
                     legs[-1]["to"] = to.get("name")
                     legs[-1]["minutes"] += minutes
@@ -312,31 +302,55 @@ def match_connections(departures: list[dict], arrivals: list[dict]) -> list[dict
     fastest = min((c["minutes"] for c in out), default=0)
     for c in out:
         del c["_t"]
-        c["detour"] = c["minutes"] > fastest * 1.5  # e.g. the long way round via Debrecen
+        c["detour"] = bool(fastest) and c["minutes"] > fastest * 1.5  # e.g. the long way round via Debrecen
     return out
 
 
 class FutarClient:
-    def __init__(self, api_key: str | None = None, http: httpx.AsyncClient | None = None) -> None:
-        self._key = api_key or load_api_key()
-        self._http = http or httpx.AsyncClient(base_url=BASE_URL, timeout=20)
+    def __init__(
+        self,
+        api_key: str,
+        http: httpx.AsyncClient | None = None,
+        base_url: str | None = None,
+    ) -> None:
+        key = (api_key or "").strip()
+        if not key:
+            raise BKKApiError(MISSING_KEY_MESSAGE)
+        self._key = key
+        self._owns_http = http is None
+        self._http = http or httpx.AsyncClient(
+            base_url=base_url or get_base_url(),
+            timeout=DEFAULT_TIMEOUT,
+        )
+
+    def _safe(self, text: object) -> str:
+        return redact_secret(str(text or ""), self._key)
 
     async def _get(self, endpoint: str, **params) -> dict:
         params.update(key=self._key, version=4, appVersion=APP_VERSION, includeReferences="true")
         try:
             resp = await self._http.get(f"/{endpoint}", params=params)
+        except httpx.TimeoutException:
+            raise BKKApiError("The BKK FUTÁR API timed out. Try again shortly.") from None
         except httpx.HTTPError as exc:  # message would include the URL with the key
             raise BKKApiError(f"Could not reach the BKK FUTÁR API ({type(exc).__name__}).") from None
         if resp.status_code in (401, 403):
-            raise BKKApiError("BKK API refused the key (401/403). Check BKK_API_KEY.")
+            raise BKKApiError(
+                "BKK API refused the key (401/403). Check the X-BKK-API-Key header "
+                "and that the key from https://opendata.bkk.hu is active."
+            )
         if resp.status_code == 429:
             raise BKKApiError("BKK API rate limit reached. Try again shortly.")
+        if resp.status_code >= 500:
+            raise BKKApiError(f"BKK API is unavailable (HTTP {resp.status_code}). Try again shortly.")
         try:
             body = resp.json()
         except ValueError:
             raise BKKApiError(f"BKK API returned HTTP {resp.status_code} without JSON.") from None
         if body.get("code") != 200:
-            raise BKKApiError(f"BKK API error: {body.get('status')} - {body.get('text')}")
+            status = self._safe(body.get("status"))
+            text = self._safe(body.get("text"))
+            raise BKKApiError(f"BKK API error: {status} - {text}")
         return body.get("data", {})
 
     async def search_stops(self, query: str, limit: int = 10) -> list[Stop]:
@@ -345,6 +359,12 @@ class FutarClient:
     async def resolve_stop(self, query: str) -> Stop:
         query = query.strip()
         if query.startswith(("BKK_", "STOP_", "volan_")):
+            found = await self.search_stops(query, limit=8)
+            for stop in found:
+                if stop.id == query:
+                    return stop
+            if found:
+                return found[0]
             return Stop(id=query, name=query, lat=None, lon=None, is_station=False, type=None, lines=[])
         found = await self.search_stops(query, limit=1)
         if not found:
@@ -421,4 +441,5 @@ class FutarClient:
         return parse_alerts(data, lang, route, include_future)
 
     async def aclose(self) -> None:
-        await self._http.aclose()
+        if self._owns_http:
+            await self._http.aclose()

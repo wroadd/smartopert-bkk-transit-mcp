@@ -1,40 +1,70 @@
-"""FastMCP server for Budapest and Hungarian public transport (official BKK FUTÁR API, read-only)."""
+"""FastMCP tools for Budapest and Hungarian public transport (BKK FUTÁR, read-only)."""
 
 from __future__ import annotations
 
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, AsyncIterator, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.middleware import Middleware, MiddlewareContext
 from pydantic import Field
 
 from .client import BUDAPEST, BKKApiError, FutarClient, parse_coord
+from .keys import MISSING_KEY_MESSAGE, current_api_key, extract_api_key
 
 mcp = FastMCP(
-    name="Hungarian Transit (BKK FUTÁR)",
+    name="Smartopert BKK Transit MCP",
+    version="1.0.0",
     instructions=(
-        "Live public transport data for Budapest and around from the official BKK FUTÁR API: "
-        "BKK metro, tram, bus, trolleybus and HÉV, MÁV trains nationwide (including long-distance and "
-        "international) and Volánbusz. Stop search, live "
-        "departures with delays, trip planning, day timetables between stations and service alerts. Read-only. Times are "
-        "Budapest local time. Stop names are Hungarian (e.g. 'Deák Ferenc tér', "
-        "'Keleti pályaudvar', 'Budapest-Nyugati')."
+        "Smartopert remote MCP server for live public transport data in Budapest and Hungary, "
+        "from the official BKK FUTÁR API: BKK metro, tram, bus, trolleybus and HÉV, MÁV trains "
+        "nationwide (including long-distance and international) and Volánbusz. Stop search, live "
+        "departures with delays, trip planning, day timetables between stations and service alerts. "
+        "Read-only. Times are Budapest local time. Stop names are Hungarian (e.g. 'Deák Ferenc tér', "
+        "'Keleti pályaudvar', 'Budapest-Nyugati'). Each caller must supply their own BKK API key "
+        "on every request via the X-BKK-API-Key header (or ?bkk_api_key= for clients that cannot "
+        "set headers). Get a free key at https://opendata.bkk.hu."
     ),
 )
 
-_client: FutarClient | None = None
+
+class ApiKeyMiddleware(Middleware):
+    """Bind the caller-supplied BKK key to this request only."""
+
+    async def on_request(self, context: MiddlewareContext, call_next):
+        # HTTP middleware already set the context var when the request arrived.
+        return await call_next(context)
 
 
-def _get_client() -> FutarClient:
-    global _client
-    if _client is None:
-        try:
-            _client = FutarClient()
-        except BKKApiError as exc:
-            raise ToolError(str(exc)) from exc
-    return _client
+mcp.add_middleware(ApiKeyMiddleware())
+
+
+def _key_from_http() -> str | None:
+    key = current_api_key()
+    if key:
+        return key
+    try:
+        request = get_http_request()
+    except Exception:
+        return None
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    return extract_api_key(headers, request.url.query)
+
+
+@asynccontextmanager
+async def _client() -> AsyncIterator[FutarClient]:
+    key = _key_from_http()
+    if not key:
+        raise ToolError(MISSING_KEY_MESSAGE)
+    client = FutarClient(api_key=key)
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -64,7 +94,8 @@ async def find_stop(
 ) -> list[dict]:
     """Search stops and stations. Stations (which group several platforms) come first."""
     try:
-        stops = await _get_client().search_stops(query, limit)
+        async with _client() as client:
+            stops = await client.search_stops(query, limit)
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     return [s.to_dict() for s in stops]
@@ -79,11 +110,12 @@ async def departures(
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
 ) -> dict:
     """Departure board with live predictions, delays and cancellations."""
-    client = _get_client()
     try:
-        resolved = await client.resolve_stop(stop)
-        info, rows = await client.departures(resolved.id, _parse_time(start), minutes,
-                                             100 if line else limit)
+        async with _client() as client:
+            resolved = await client.resolve_stop(stop)
+            info, rows = await client.departures(
+                resolved.id, _parse_time(start), minutes, 100 if line else limit
+            )
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     if line:
@@ -107,11 +139,11 @@ async def plan_trip(
     max_results: Annotated[int, Field(ge=1, le=5)] = 3,
 ) -> dict:
     """Plan a public transport trip with walking, transfers and live delays."""
-    client = _get_client()
     try:
-        frm, frm_name = await _place(client, origin)
-        to, to_name = await _place(client, destination)
-        options = await client.plan_trip(frm, to, _parse_time(time), arrive_by, max_results)
+        async with _client() as client:
+            frm, frm_name = await _place(client, origin)
+            to, to_name = await _place(client, destination)
+            options = await client.plan_trip(frm, to, _parse_time(time), arrive_by, max_results)
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     return {"from": frm_name, "to": to_name, "options": options}
@@ -133,11 +165,11 @@ async def train_connections(
         day = datetime.fromisoformat(date).replace(tzinfo=BUDAPEST) if date else datetime.now(BUDAPEST)
     except ValueError as exc:
         raise ToolError(f"date must look like '2026-11-09', got '{date}'") from exc
-    client = _get_client()
     try:
-        frm = await client.rail_stations(origin)
-        to = await client.rail_stations(destination)
-        rows = await client.train_connections(frm, to, day, from_time)
+        async with _client() as client:
+            frm = await client.rail_stations(origin)
+            to = await client.rail_stations(destination)
+            rows = await client.train_connections(frm, to, day, from_time)
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     detours = sum(1 for r in rows if r["detour"])
@@ -164,14 +196,24 @@ async def service_alerts(
 ) -> dict:
     """Current disruptions, closures and diversions (BKK and MÁV)."""
     try:
-        alerts = await _get_client().alerts(language, line, include_future)
+        async with _client() as client:
+            alerts = await client.alerts(language, line, include_future)
     except BKKApiError as exc:
         raise ToolError(str(exc)) from exc
     return {"count": len(alerts), "alerts": alerts[:limit]}
 
 
 def main() -> None:
-    mcp.run()
+    """Run the remote HTTP server (stdio is not used: keys arrive per HTTP request)."""
+    import os
+
+    import uvicorn
+
+    from .app import app
+
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=True)
 
 
 if __name__ == "__main__":

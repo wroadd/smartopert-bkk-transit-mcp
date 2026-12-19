@@ -4,7 +4,7 @@ import httpx
 import pytest
 import respx
 
-from hu_transit_mcp.client import (
+from smartopert_bkk_mcp.client import (
     BASE_URL,
     BUDAPEST,
     BKKApiError,
@@ -128,7 +128,8 @@ async def test_errors_never_leak_the_key():
     respx.get(f"{BASE_URL}/search.json").mock(side_effect=httpx.ConnectTimeout("boom"))
     with pytest.raises(BKKApiError) as exc:
         await client.search_stops("x")
-    assert secret not in str(exc.value) and "ConnectTimeout" in str(exc.value)
+    assert secret not in str(exc.value)
+    assert "timed out" in str(exc.value).lower() or "ConnectTimeout" in str(exc.value)
 
 
 @respx.mock
@@ -149,7 +150,7 @@ def _row(trip, t, line="IC", station="X", predicted=None):
 
 
 def test_match_connections_direct_order_delay_and_detour():
-    from hu_transit_mcp.client import match_connections
+    from smartopert_bkk_mcp.client import match_connections
     base = int(datetime(2026, 11, 9, 8, 0, tzinfo=BUDAPEST).timestamp())
     deps = [_row("fast", base + 3600, predicted=base + 3600 + 300, station="Miskolc-Tiszai"),
             _row("loop", base, station="Miskolc-Tiszai"),
@@ -164,7 +165,7 @@ def test_match_connections_direct_order_delay_and_detour():
 
 
 def test_is_rail_stop():
-    from hu_transit_mcp.client import Stop, is_rail_stop
+    from smartopert_bkk_mcp.client import Stop, is_rail_stop
     assert is_rail_stop(Stop("a", "Miskolc-Tiszai", None, None, True, None, ["IC", "IR", "Sz"]))
     assert is_rail_stop(Stop("b", "Budapest-Déli", None, None, False, None, ["S10", "G44"]))
     assert not is_rail_stop(Stop("c", "Budapesti út", None, None, True, None, ["92", "92A"]))

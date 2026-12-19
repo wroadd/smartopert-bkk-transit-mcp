@@ -1,17 +1,19 @@
 [project]
-name = "hu-transit-mcp"
-version = "0.1.0"
-description = "MCP server for Budapest and Hungarian public transport (BKK, MÁV, Volánbusz) via the official BKK FUTÁR API"
+name = "smartopert-bkk-transit-mcp"
+version = "1.0.0"
+description = "Smartopert public remote MCP server for Budapest and Hungarian public transport via the official BKK FUTÁR API"
 readme = "README.md"
 authors = [
-    { name = "Sergej Kukshausen", email = "sagei.lol@gmail.com" }
+    { name = "Zsák Péter", email = "peter.zsak@gmail.com" },
 ]
 requires-python = ">=3.12"
 license = "MIT"
-keywords = ["mcp", "budapest", "bkk", "mav", "public-transport", "hungary", "fastmcp"]
+keywords = ["mcp", "budapest", "bkk", "mav", "public-transport", "hungary", "smartopert", "fastmcp"]
 dependencies = [
     "fastmcp>=4.1.6",
     "httpx>=0.28.1",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
 ]
 
 [build-system]
@@ -26,8 +28,15 @@ dev = [
 ]
 
 [project.scripts]
-hu-transit-mcp = "hu_transit_mcp.server:main"
+smartopert-bkk-transit-mcp = "smartopert_bkk_mcp.server:main"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+
+[tool.vercel]
+entrypoint = "smartopert_bkk_mcp.app:app"
+
+[tool.uv.build-backend]
+module-name = "smartopert_bkk_mcp"

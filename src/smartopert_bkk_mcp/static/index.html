@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smartopert BKK Transit MCP</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #1a222c;
+      --ink: #eef3f7;
+      --muted: #9aabba;
+      --accent: #3dd6c6;
+      --accent-2: #f0b429;
+      --line: #2a3644;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(1200px 600px at 10% -10%, #1b3a3a 0%, var(--bg) 55%);
+      color: var(--ink);
+      line-height: 1.55;
+    }
+    main { max-width: 920px; margin: 0 auto; padding: 48px 20px 80px; }
+    .brand { color: var(--accent); letter-spacing: 0.14em; font-size: 12px; font-weight: 700; text-transform: uppercase; }
+    h1 { font-size: clamp(2rem, 4vw, 3rem); margin: 8px 0 12px; }
+    h2 { margin-top: 36px; font-size: 1.25rem; }
+    p, li { color: var(--muted); }
+    a { color: var(--accent); }
+    .card {
+      background: color-mix(in srgb, var(--card) 92%, transparent);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 20px 22px;
+      margin: 16px 0;
+    }
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9rem;
+    }
+    pre {
+      background: #0c1116;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      overflow-x: auto;
+      color: #d7e4ee;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--ink); }
+    .pill {
+      display: inline-block;
+      background: #16332f;
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 12px;
+      margin-right: 6px;
+    }
+    footer { margin-top: 48px; color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">Smartopert</div>
+    <h1>Smartopert BKK Transit MCP</h1>
+    <p>Public remote MCP server for Budapest and Hungarian public transport. Ask an MCP client about live departures, trip plans, train timetables and service alerts. Data comes from the official BKK FUTÁR API.</p>
+    <p><span class="pill">Streamable HTTP</span><span class="pill">Bring your own BKK key</span><span class="pill">Read-only</span></p>
+
+    <div class="card">
+      <strong>MCP endpoint</strong>
+      <pre id="mcp-url">/mcp</pre>
+      <p>Send your own BKK FUTÁR API key on every request as <code>X-BKK-API-Key</code>. If a client cannot set headers, use <code>?bkk_api_key=YOUR_KEY</code>. Prefer the header: query strings are easier to leak in client logs. This server never stores, caches or logs keys, and it has no key of its own.</p>
+    </div>
+
+    <h2>Tools</h2>
+    <table>
+      <thead><tr><th>Tool</th><th>What it returns</th></tr></thead>
+      <tbody>
+        <tr><td><code>find_stop</code></td><td>Stops and stations by name, with lines and coordinates.</td></tr>
+        <tr><td><code>departures</code></td><td>Departure board with planned and live times, delays and cancellations.</td></tr>
+        <tr><td><code>plan_trip</code></td><td>Trip options between two stops or coordinates, with walking and transfers.</td></tr>
+        <tr><td><code>train_connections</code></td><td>Direct MÁV trains between two stations for a whole day.</td></tr>
+        <tr><td><code>service_alerts</code></td><td>Current disruptions and diversions, in English or Hungarian.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Get a BKK key</h2>
+    <p>Request a free key at <a href="https://opendata.bkk.hu">https://opendata.bkk.hu</a>. Each user supplies their own key. The key is the access control for this public server.</p>
+
+    <h2>Connect</h2>
+    <p>Cursor / generic MCP JSON:</p>
+    <pre id="cursor-cfg"></pre>
+    <p>Claude Desktop can use the same URL with the header, or <code>mcp-remote</code> if needed. Full Hungarian and English notes are in the project README.</p>
+
+    <h2>Magyarul</h2>
+    <p>Nyilvános MCP-szerver a budapesti és magyar közösségi közlekedéshez. A BKK FUTÁR API-t használja. Minden hívó a saját API-kulcsát küldi az <code>X-BKK-API-Key</code> fejlécben. A szerver a kulcsot nem tárolja, nem naplózza, és nincs saját kulcsa. Ingyenes kulcs: <a href="https://opendata.bkk.hu">opendata.bkk.hu</a>.</p>
+
+    <footer>
+      MIT license. Based on <a href="https://github.com/kukshaus/hu-transit-mcp">kukshaus/hu-transit-mcp</a> by Sergej Kukshausen.
+      Not affiliated with BKK Zrt. or MÁV. Data © BKK Zrt. via BKK FUTÁR / opendata.bkk.hu.
+      Operated as a Smartopert public MCP endpoint.
+    </footer>
+  </main>
+  <script>
+    const origin = window.location.origin;
+    const mcp = origin + "/mcp";
+    document.getElementById("mcp-url").textContent = mcp;
+    document.getElementById("cursor-cfg").textContent = JSON.stringify({
+      mcpServers: {
+        "smartopert-bkk": {
+          url: mcp,
+          headers: { "X-BKK-API-Key": "YOUR_BKK_KEY" }
+        }
+      }
+    }, null, 2);
+  </script>
+</body>
+</html>

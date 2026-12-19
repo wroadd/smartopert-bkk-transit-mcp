@@ -1,0 +1,13 @@
+Smartopert BKK Transit MCP
+Copyright (c) 2026 Zsák Péter / Smartopert
+
+This product includes software from hu-transit-mcp:
+  https://github.com/kukshaus/hu-transit-mcp
+  Copyright (c) 2026 Sergej Kukshausen
+  Licensed under the MIT License (see LICENSE).
+
+The original tools, FUTÁR client and parsers were adapted for a public
+remote MCP deployment with per-request bring-your-own BKK API keys.
+
+Not affiliated with BKK Zrt. or MÁV. Transit data © BKK Zrt. via
+BKK FUTÁR / https://opendata.bkk.hu.
