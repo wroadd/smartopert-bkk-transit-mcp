@@ -18,3 +18,7 @@ Please do not include a real BKK API key in a report. A redacted example is enou
 ## Handling keys
 
 Send the key in the `X-BKK-API-Key` header. A query parameter is accepted only as a fallback. Query strings are often recorded by clients and proxies, and this server cannot redact those external logs.
+
+## Abuse counters
+
+The published host stores per-IP request counts and in-flight leases in its own database so the limits apply across server instances. Those rows hold a client IP and timestamps only. They do not hold BKK API keys. Expired rows are deleted.

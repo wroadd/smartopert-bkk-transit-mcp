@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .keys import extract_api_key, reset_request_api_key, set_request_api_key
+from .shared_limits import SharedLimitError, get_shared_store, shared_limits_required
 from .public_url import (
     allowed_origin_hosts,
     hostname_of,
@@ -254,7 +255,15 @@ class GuardMiddleware:
                 await self._preflight(scope, send, origin)
                 return
             identity = client_ip(scope)
-            if not self.limiter.allow(identity):
+            timeout = SSE_TIMEOUT_SECONDS if path.startswith("/sse") and scope.get("method") == "GET" else self.timeout
+            lease_id = None
+            acquired_local = False
+            try:
+                allowed = await self._allow(identity)
+            except SharedLimitError:
+                await self._reject(scope, send, 503, "Rate limit store unavailable. Try again shortly.")
+                return
+            if not allowed:
                 window = "minute" if self.limiter.window == 60 else f"{int(self.limiter.window)} seconds"
                 response = JSONResponse(
                     {"error": f"Rate limit exceeded: {self.limiter.limit} requests per {window} per IP. Try again in a minute."},
@@ -263,7 +272,11 @@ class GuardMiddleware:
                 )
                 await response(scope, receive, send)
                 return
-            blocked = await self.gate.acquire(identity)
+            try:
+                blocked, lease_id, acquired_local = await self._acquire(identity, timeout + 10)
+            except SharedLimitError:
+                await self._reject(scope, send, 503, "Rate limit store unavailable. Try again shortly.")
+                return
             if blocked == "global concurrency":
                 await self._reject(
                     scope, send, 503,
@@ -278,7 +291,6 @@ class GuardMiddleware:
                 return
             try:
                 limited_receive = self._limit_body(receive)
-                timeout = SSE_TIMEOUT_SECONDS if path.startswith("/sse") and scope.get("method") == "GET" else self.timeout
                 try:
                     await asyncio.wait_for(self.app(scope, limited_receive, send), timeout=timeout)
                 except TimeoutError:
@@ -289,10 +301,38 @@ class GuardMiddleware:
                 except _BodyTooLarge:
                     await self._reject(scope, send, 413, "Request body is too large.")
             finally:
-                await self.gate.release(identity)
+                await self._release(identity, lease_id, acquired_local)
             return
 
         await self.app(scope, receive, send)
+
+    async def _allow(self, identity: str) -> bool:
+        store = get_shared_store()
+        if store is not None:
+            return await store.allow(identity, self.limiter.limit, self.limiter.window)
+        if shared_limits_required():
+            raise SharedLimitError("Shared rate limit store is unavailable.")
+        return self.limiter.allow(identity)
+
+    async def _acquire(self, identity: str, lease_seconds: float) -> tuple[str | None, str | None, bool]:
+        store = get_shared_store()
+        if store is not None:
+            blocked, lease_id = await store.acquire(
+                identity, self.gate.global_limit, self.gate.per_ip, lease_seconds
+            )
+            return blocked, lease_id, False
+        if shared_limits_required():
+            raise SharedLimitError("Shared rate limit store is unavailable.")
+        blocked = await self.gate.acquire(identity)
+        return blocked, None, blocked is None
+
+    async def _release(self, identity: str, lease_id: str | None, acquired_local: bool) -> None:
+        store = get_shared_store()
+        if store is not None:
+            await store.release(lease_id)
+            return
+        if acquired_local:
+            await self.gate.release(identity)
 
     def _limit_body(self, receive: Receive) -> Receive:
         seen = 0

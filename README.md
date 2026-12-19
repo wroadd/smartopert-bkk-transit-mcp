@@ -130,6 +130,7 @@ If your Claude Desktop build only supports local servers, use a remote bridge an
 
 - Per-IP rate limit on MCP endpoints (60 requests / minute). Forwarded client IPs are trusted only from the local proxy.
 - Concurrent MCP requests are capped globally and per IP.
+- On the published host those counters live in the app database, so every server instance shares the same limits. Client IPs are kept only for the limit window and for in-flight request leases.
 - Request timeout (50 seconds; SSE GET 120 seconds).
 - Request bodies are limited to 64 KiB.
 - Upstream BKK errors are mapped to short messages (timeout, 401/403, 429, 5xx).

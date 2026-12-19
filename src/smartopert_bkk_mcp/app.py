@@ -14,6 +14,7 @@ from starlette.routing import Mount
 
 from .guard import GuardMiddleware
 from .logging_setup import install_redacting_access_log
+from .shared_limits import SharedLimitError, get_shared_store
 from .public_url import display_origin, origin_from_request
 from .server import mcp
 
@@ -44,9 +45,17 @@ mcp_sse_app = _mcp_sse_app()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    store = get_shared_store()
+    if store is not None:
+        try:
+            await store.prepare()
+        except SharedLimitError:
+            logger.error("Shared rate limit store is unavailable.")
     async with mcp_http_app.lifespan(app):
         async with mcp_sse_app.lifespan(app):
             yield
+    if store is not None:
+        await store.close()
 
 
 fastapi_app = FastAPI(
