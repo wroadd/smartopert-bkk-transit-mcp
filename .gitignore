@@ -4,3 +4,5 @@ __pycache__/
 .env
 .pytest_cache/
 .python-version.bak
+repos/
+.playwright-mcp/
